@@ -194,7 +194,7 @@ class BaseITMPolicy(BaseObjectNavPolicy):
             [
                 self._itm.cosine(
                     rgb,
-                    p.replace("target_object", self._target_object.replace("|", "/")),
+                    p.replace("target_object", self._target_color_object.replace("|", "/")),
                 )
                 for p in self._text_prompt.split(PROMPT_SEPARATOR)
             ]

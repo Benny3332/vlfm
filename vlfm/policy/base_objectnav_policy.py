@@ -33,6 +33,7 @@ except Exception:
 
 class BaseObjectNavPolicy(BasePolicy):
     _target_object: str = ""
+    _target_color_object: str = ""
     _policy_info: Dict[str, Any] = {}
     _object_masks: Union[np.ndarray, Any] = None  # set by ._update_object_map()
     _stop_action: Union[Tensor, Any] = None  # MUST BE SET BY SUBCLASS
@@ -154,6 +155,7 @@ class BaseObjectNavPolicy(BasePolicy):
         if not self._did_reset and masks[0] == 0:
             self._reset()
             self._target_object = observations["objectgoal"]
+            self._target_color_object = observations["object_name"]
         try:
             self._cache_observations(observations)
         except IndexError as e:
