@@ -227,10 +227,16 @@ def get_point_cloud(depth_image: np.ndarray, mask: np.ndarray, fx: float, fy: fl
     Returns:
         np.ndarray: Array of 3D coordinates (x, y, z) of the points in the image plane.
     """
+    f_x = f_y = 320
+    c_x = 320
+    c_y = 240
+    
     v, u = np.where(mask)
     z = depth_image[v, u]
-    x = (u - depth_image.shape[1] // 2) * z / fx
-    y = (v - depth_image.shape[0] // 2) * z / fy
+    # x = (u - depth_image.shape[1] // 2) * z / fx
+    # y = (v - depth_image.shape[0] // 2) * z / fy
+    x = (u - c_x) * z / f_x
+    y = (v - c_y) * z / f_y
     cloud = np.stack((z, -x, -y), axis=-1)
 
     return cloud
