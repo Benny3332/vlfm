@@ -38,12 +38,25 @@ from omegaconf import OmegaConf
 
 
 def extract_scalars_from_info(info: Dict[str, Any]) -> Dict[str, float]:
+    r"""从info字典中提取标量值，过滤掉列表类型的值。
+
+    Args:
+        info: 包含各种信息的字典，可能包含标量和列表类型的数据
+
+    Returns:
+        只包含标量值的字典，键为字符串，值为浮点数
+    """
     info_filtered = {k: v for k, v in info.items() if not isinstance(v, list)}
     return extract_scalars_from_info_habitat(info_filtered)
 
 
 @baseline_registry.register_trainer(name="vlfm")
 class VLFMTrainer(PPOTrainer):
+    r"""VLFM训练器类，继承自PPOTrainer，用于评估检查点和执行强化学习训练。
+
+    Attributes:
+        envs: 向量化环境对象，用于并行环境交互
+    """
     envs: VectorEnv
 
     def _eval_checkpoint(
@@ -52,34 +65,37 @@ class VLFMTrainer(PPOTrainer):
         writer: TensorboardWriter,
         checkpoint_index: int = 0,
     ) -> None:
-        r"""Evaluates a single checkpoint.
+        r"""评估单个检查点的性能。
 
         Args:
-            checkpoint_path: path of checkpoint
-            writer: tensorboard writer object for logging to tensorboard
-            checkpoint_index: index of cur checkpoint for logging
+            checkpoint_path: 检查点文件的路径
+            writer: 用于记录TensorBoard日志的写入器对象
+            checkpoint_index: 当前检查点的索引，用于日志记录
 
         Returns:
             None
         """
+        # 检查是否为分布式模式，如果是则抛出异常，因为评估不支持分布式模式
         if self._is_distributed:
             raise RuntimeError("Evaluation does not support distributed mode")
 
-        # Some configurations require not to load the checkpoint, like when using
-        # a hierarchial policy
+        # 根据配置决定是否加载检查点
         if self.config.habitat_baselines.eval.should_load_ckpt:
-            # map_location="cpu" is almost always better than mapping to a CUDA device.
+            # 加载检查点，使用CPU映射以避免CUDA上下文问题
             ckpt_dict = self.load_checkpoint(checkpoint_path, map_location="cpu")
             step_id = ckpt_dict["extra_state"]["step"]
             print(step_id)
         else:
             ckpt_dict = {"config": None}
 
+        # 获取或创建配置对象
         config = self._get_resume_state_config_or_new_config(ckpt_dict["config"])
 
+        # 更新数据集分割配置
         with read_write(config):
             config.habitat.dataset.split = config.habitat_baselines.eval.split
 
+        # 如果需要生成视频，则更新传感器配置
         if len(self.config.habitat_baselines.eval.video_option) > 0:
             agent_config = get_agent_config(config.habitat.simulator)
             agent_sensors = agent_config.sim_sensors
@@ -93,21 +109,27 @@ class VLFMTrainer(PPOTrainer):
                             config.habitat.gym.obs_keys.append(render_view.uuid)
                 config.habitat.simulator.debug_render = True
 
+        # 如果启用详细日志，则打印环境配置
         if config.habitat_baselines.verbose:
             logger.info(f"env config: {OmegaConf.to_yaml(config)}")
 
+        # 初始化评估环境
         self._init_envs(config, is_eval=True)
 
+        # 创建智能体
         self._agent = self._create_agent(None)
         action_shape, discrete_actions = get_action_space_info(self._agent.policy_action_space)
 
+        # 如果需要加载智能体状态，则从检查点加载
         if self._agent.actor_critic.should_load_agent_state:
             self._agent.load_state_dict(ckpt_dict)
 
+        # 重置环境并获取初始观测
         observations = self.envs.reset()
-        batch = batch_obs(observations, device=self.device)
-        batch = apply_obs_transforms_batch(batch, self.obs_transforms)  # type: ignore
+        batch_1 = batch_obs(observations, device=self.device)
+        batch = apply_obs_transforms_batch(batch_1, self.obs_transforms)  # type: ignore
 
+        # 初始化各种状态变量
         current_episode_reward = torch.zeros(self.envs.num_envs, 1, device="cpu")
 
         test_recurrent_hidden_states = torch.zeros(
@@ -129,23 +151,25 @@ class VLFMTrainer(PPOTrainer):
             device=self.device,
             dtype=torch.bool,
         )
-        stats_episodes: Dict[Any, Any] = {}  # dict of dicts that stores stats per episode
-        ep_eval_count: Dict[Any, int] = defaultdict(lambda: 0)
+        stats_episodes: Dict[Any, Any] = {}  # 存储每集统计信息的字典
+        ep_eval_count: Dict[Any, int] = defaultdict(lambda: 0)  # 记录每个episode的评估次数
 
+        # 初始化视频帧存储
         rgb_frames: List[List[np.ndarray]] = [[] for _ in range(self.config.habitat_baselines.num_environments)]
         if len(self.config.habitat_baselines.eval.video_option) > 0:
             os.makedirs(self.config.habitat_baselines.video_dir, exist_ok=True)
 
+        # 计算评估episode数量
         number_of_eval_episodes = self.config.habitat_baselines.test_episode_count
         evals_per_ep = self.config.habitat_baselines.eval.evals_per_ep
         if number_of_eval_episodes == -1:
             number_of_eval_episodes = sum(self.envs.number_of_episodes)
         else:
             total_num_eps = sum(self.envs.number_of_episodes)
-            # if total_num_eps is negative, it means the number of evaluation episodes is unknown
+            # 检查数据集中的episode数量是否足够
             if total_num_eps < number_of_eval_episodes and total_num_eps > 1:
                 logger.warn(
-                    f"Config specified {number_of_eval_episodes} eval episodes, dataset only has {{total_num_eps}}."
+                    f"Config specified {number_of_eval_episodes} eval episodes, dataset only has {total_num_eps}."
                 )
                 logger.warn(f"Evaluating with {total_num_eps} instead.")
                 number_of_eval_episodes = total_num_eps
@@ -153,17 +177,23 @@ class VLFMTrainer(PPOTrainer):
                 assert evals_per_ep == 1
         assert number_of_eval_episodes > 0, "You must specify a number of evaluation episodes with test_episode_count"
 
+        # 初始化进度条和评估模式
         pbar = tqdm.tqdm(total=number_of_eval_episodes * evals_per_ep)
         self._agent.eval()
 
+        # 导入可视化工具
         from vlfm.utils.habitat_visualizer import HabitatVis
 
+        # 初始化成功率统计
         num_successes = 0
         num_total = 0
         hab_vis = HabitatVis()
+        
+        # 主评估循环
         while len(stats_episodes) < (number_of_eval_episodes * evals_per_ep) and self.envs.num_envs > 0:
             current_episodes_info = self.envs.current_episodes()
 
+            # 执行推理步骤
             with inference_mode():
                 action_data = self._agent.actor_critic.act(
                     batch,
@@ -172,18 +202,21 @@ class VLFMTrainer(PPOTrainer):
                     not_done_masks,
                     deterministic=False,
                 )
+                
+                # 如果需要记录动作，则保存到文件
                 if "VLFM_RECORD_ACTIONS_DIR" in os.environ:
                     action_id = action_data.actions.cpu()[0].item()
                     filepath = os.path.join(
                         os.environ["VLFM_RECORD_ACTIONS_DIR"],
                         "actions.txt",
                     )
-                    # If the file doesn't exist, create it
+                    # 如果文件不存在则创建
                     if not os.path.exists(filepath):
                         open(filepath, "w").close()
                     with open(filepath, "a") as f:
                         f.write(f"{action_id}\n")
 
+                # 更新隐藏状态和动作
                 if action_data.should_inserts is None:
                     test_recurrent_hidden_states = action_data.rnn_hidden_states
                     prev_actions.copy_(action_data.actions)  # type: ignore
@@ -192,11 +225,10 @@ class VLFMTrainer(PPOTrainer):
                         if should_insert.item():
                             test_recurrent_hidden_states[i] = action_data.rnn_hidden_states[i]
                             prev_actions[i].copy_(action_data.actions[i])  # type: ignore
-            # NB: Move actions to CPU.  If CUDA tensors are
-            # sent in to env.step(), that will create CUDA contexts
-            # in the subprocesses.
+            
+            # 处理动作并执行环境步骤
             if is_continuous_action_space(self._env_spec.action_space):
-                # Clipping actions to the specified limits
+                # 对连续动作空间进行裁剪
                 step_data = [
                     np.clip(
                         a.numpy(),
@@ -207,9 +239,9 @@ class VLFMTrainer(PPOTrainer):
                 ]
             else:
                 step_data = [a.item() for a in action_data.env_actions.cpu()]
-
             outputs = self.envs.step(step_data)
 
+            # 处理环境输出
             observations, rewards_l, dones, infos = [list(x) for x in zip(*outputs)]
             policy_infos = self._agent.actor_critic.get_extra(action_data, infos, dones)
             for i in range(len(policy_infos)):
@@ -220,6 +252,7 @@ class VLFMTrainer(PPOTrainer):
             )
             batch = apply_obs_transforms_batch(batch, self.obs_transforms)  # type: ignore
 
+            # 更新完成掩码和奖励
             not_done_masks = torch.tensor(
                 [[not done] for done in dones],
                 dtype=torch.bool,
@@ -231,7 +264,10 @@ class VLFMTrainer(PPOTrainer):
             next_episodes_info = self.envs.current_episodes()
             envs_to_pause = []
             n_envs = self.envs.num_envs
+            
+            # 处理每个环境的episode结束情况
             for i in range(n_envs):
+                # 检查是否达到每个episode的评估次数上限
                 if (
                     ep_eval_count[
                         (
@@ -245,10 +281,11 @@ class VLFMTrainer(PPOTrainer):
                 elif int(next_episodes_info[i].episode_id) == 123123123:
                     envs_to_pause.append(i)
 
+                # 收集可视化数据
                 if len(self.config.habitat_baselines.eval.video_option) > 0:
                     hab_vis.collect_data(batch, infos, action_data.policy_info)
 
-                # episode ended
+                # 处理episode结束情况
                 if not not_done_masks[i].item():
                     pbar.update()
                     episode_stats = {"reward": current_episode_reward[i].item()}
@@ -259,14 +296,16 @@ class VLFMTrainer(PPOTrainer):
                         current_episodes_info[i].episode_id,
                     )
                     ep_eval_count[k] += 1
-                    # use scene_id + episode_id as unique id for storing stats
+                    # 使用scene_id + episode_id作为唯一ID存储统计信息
                     stats_episodes[(k, ep_eval_count[k])] = episode_stats
 
+                    # 更新成功率统计
                     if episode_stats["success"] == 1:
                         num_successes += 1
                     num_total += 1
                     print(f"Success rate: {num_successes / num_total * 100:.2f}% ({num_successes} out of {num_total})")
 
+                    # 记录episode统计信息
                     from vlfm.utils.episode_stats_logger import (
                         log_episode_stats,
                     )
@@ -280,6 +319,7 @@ class VLFMTrainer(PPOTrainer):
                     except Exception:
                         failure_cause = "Unknown"
 
+                    # 生成视频
                     if len(self.config.habitat_baselines.eval.video_option) > 0:
                         rgb_frames[i] = hab_vis.flush_frames(failure_cause)
                         generate_video(
@@ -296,6 +336,7 @@ class VLFMTrainer(PPOTrainer):
 
                         rgb_frames[i] = []
 
+                    # 写入gfx重放数据
                     gfx_str = infos[i].get(GfxReplayMeasure.cls_uuid, "")
                     if gfx_str != "":
                         write_gfx_replay(
@@ -304,6 +345,7 @@ class VLFMTrainer(PPOTrainer):
                             current_episodes_info[i].episode_id,
                         )
 
+            # 更新设备上的张量
             not_done_masks = not_done_masks.to(device=self.device)
             (
                 self.envs,
@@ -324,34 +366,40 @@ class VLFMTrainer(PPOTrainer):
                 rgb_frames,
             )
 
+        # 关闭进度条
         pbar.close()
 
+        # 如果设置了完成路径，则创建完成标记文件
         if "ZSOS_DONE_PATH" in os.environ:
-            # Create an empty file at ZSOS_DONE_PATH to signal that the
-            # evaluation is done
             done_path = os.environ["ZSOS_DONE_PATH"]
             with open(done_path, "w") as f:
                 f.write("")
 
+        # 验证评估的episode数量
         assert (
             len(ep_eval_count) >= number_of_eval_episodes
         ), f"Expected {number_of_eval_episodes} episodes, got {len(ep_eval_count)}."
 
+        # 计算聚合统计信息
         aggregated_stats = {}
         for stat_key in next(iter(stats_episodes.values())).keys():
             aggregated_stats[stat_key] = np.mean([v[stat_key] for v in stats_episodes.values()])
 
+        # 记录平均统计信息
         for k, v in aggregated_stats.items():
             logger.info(f"Average episode {k}: {v:.4f}")
 
+        # 获取步骤ID用于日志记录
         step_id = checkpoint_index
         if "extra_state" in ckpt_dict and "step" in ckpt_dict["extra_state"]:
             step_id = ckpt_dict["extra_state"]["step"]
 
+        # 写入TensorBoard日志
         writer.add_scalar("eval_reward/average_reward", aggregated_stats["reward"], step_id)
 
         metrics = {k: v for k, v in aggregated_stats.items() if k != "reward"}
         for k, v in metrics.items():
             writer.add_scalar(f"eval_metrics/{k}", v, step_id)
 
+        # 关闭环境
         self.envs.close()

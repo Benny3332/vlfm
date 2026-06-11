@@ -132,8 +132,13 @@ class HabitatMixin:
         if self._dataset_type == "hm3d":
             obs_dict[ObjectGoalSensor.cls_uuid] = HM3D_ID_TO_NAME[object_id]
         elif self._dataset_type == "mp3d":
-            obs_dict[ObjectGoalSensor.cls_uuid] = MP3D_ID_TO_NAME[object_id]
             self._non_coco_caption = " . ".join(MP3D_ID_TO_NAME).replace("|", " . ") + " ."
+            if object_id >= 0:
+                obs_dict[ObjectGoalSensor.cls_uuid] = MP3D_ID_TO_NAME[object_id]
+            else:
+                obs_dict[ObjectGoalSensor.cls_uuid] = observations["objectgoal_name"]
+                self._non_coco_caption += f" {observations['objectgoal_name']} ."
+
         else:
             raise ValueError(f"Dataset type {self._dataset_type} not recognized")
         parent_cls: BaseObjectNavPolicy = super()  # type: ignore

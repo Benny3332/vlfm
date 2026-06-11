@@ -29,7 +29,7 @@ class MobileSAM:
         device: Optional[Any] = None,
     ) -> None:
         if device is None:
-            device = torch.device("cuda") if torch.cuda.is_available() else "cpu"
+            device = torch.device("cuda:1") if torch.cuda.is_available() else "cpu"
         self.device = device
 
         mobile_sam = sam_model_registry[model_type](checkpoint=sam_checkpoint)

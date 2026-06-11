@@ -59,19 +59,19 @@ class ObjectFinder:
 
 MP3D_ID_TO_NAME = [
     "chair",
-    "table|dining table|coffee table|side table|desk",
-    "framed photograph",
+    "table|dining table|coffee table|side table|desk",  # "table",
+    "framed photograph|picture",  # "picture",
     "cabinet",
-    "pillow",
-    "couch",
+    "pillow",  # "cushion",
+    "couch|sofa",  # "sofa",
     "bed",
-    "nightstand",
-    "potted plant",
+    "nightstand|chest of drawers",  # "chest of drawers",
+    "potted plant",  # "plant",
     "sink",
     "toilet",
     "stool",
     "towel",
-    "tv",
+    "tv",  # "tv monitor",
     "shower",
     "bathtub",
     "counter",
@@ -80,21 +80,55 @@ MP3D_ID_TO_NAME = [
     "seating",
     "clothes",
 ]
-ACTION_NAME_MAPPING = {0: "stop", 1: "move_forward", 2: "turn_left", 3: "turn_right"}
-MP3D_NAME_TO_ID = {name: idx for idx, name in enumerate(MP3D_ID_TO_NAME)}
-MP3D_NAME_TO_ID["sofa"] = MP3D_NAME_TO_ID["couch"]
-camera_height = 1.5
 
+# Create mapping from variant names to ID
+variant_to_id = {}
+for idx, entry in enumerate(MP3D_ID_TO_NAME):
+    variants = [v.strip() for v in entry.split("|")]
+    for v in variants:
+        variant_to_id[v] = idx
+
+# Add aliases from comments
+variant_to_id["table"] = 1
+variant_to_id["cushion"] = 4  # pillow
+variant_to_id["sofa"] = 5
+variant_to_id["chest of drawers"] = 7
+variant_to_id["plant"] = 8  # potted plant
+variant_to_id["tv monitor"] = 13  # tv
+
+ACTION_NAME_MAPPING = {0: "stop", 1: "move_forward", 2: "turn_left", 3: "turn_right"}
+camera_height = 0.88
+
+def limit_size(img, max_side=480):
+    """把任意单通道或三通道图缩放到最长边不超过 max_side"""
+    h, w = img.shape[:2]
+    if max(h, w) <= max_side:          # 原图已经够小，直接返回
+        return img
+    scale = max_side / float(max(h, w))
+    new_wh = (int(w * scale), int(h * scale))
+    return cv2.resize(img, new_wh, interpolation=cv2.INTER_NEAREST)
+
+def send_rgb_2(obs, obstacle_map, value_map):
+    rgb = obs["color_sensor"]
+    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    cv2.imshow("obstacle_map", limit_size(obstacle_map))
+    cv2.imshow("value_map", limit_size(value_map))
+    cv2.imshow("rgb", bgr)
+    
+    cv2.moveWindow("obstacle_map", 0, 0)          # 左上角 (0,0)
+    cv2.moveWindow("value_map", 320, 0)           # 右移500像素
+    cv2.moveWindow("rgb", 640, 0)
+    
+    cv2.waitKey(1)
 
 def send_rgb(obs, obstacle_map, value_map):
     rgb = obs["color_sensor"]
     bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-    cv2.imshow("obstacle_map", obstacle_map)
-    cv2.imshow("value_map", value_map)
+    cv2.imshow("obstacle_map", limit_size(obstacle_map))
+    cv2.imshow("value_map", limit_size(value_map))
     cv2.imshow("rgb", bgr)
     cv2.waitKey(1)
-
-
+    
 def get_camera_intrinsics(sim, sensor_name):
     render_camera = sim._sensors[sensor_name]._sensor_object.render_camera
     projection_matrix = render_camera.projection_matrix
@@ -154,15 +188,15 @@ def make_tf2agent_state(tf: np.ndarray):
     return state
 
 
-def main():
+def main(scene_id):
     logging.basicConfig(level=logging.INFO, format="[%(filename)s:%(lineno)d] %(message)s")
 
     # --- 全域設定 ---
-    scene_name = "Vt2qJdWjCF2"
-    result_path = "/home/ws/dataset/HM3D_enviroment/vlmaps_dataset/"
+    scene_name = scene_id
+    result_path = "/data/dataset/FG_Nav/vlfm/"
     visualize = False
     sim_setting = {
-        "scene": f"/home/ws/dataset/HM3D_enviroment/v1/tasks/mp3d/{scene_name}/{scene_name}.glb",
+        "scene": f"/data/dataset/HM3D_enviroment/v1/tasks/mp3d/{scene_name}/{scene_name}.glb",
         "enable_physics": False,
         "color_sensor": True,
         "depth_sensor": True,
@@ -186,7 +220,7 @@ def main():
     finder = ObjectFinder(sim)
 
     # 載入所有任務
-    task_json_path = f"/home/ws/dataset/hm3d_color_dataset/{scene_name}/color_object_nav_dataset.json"
+    task_json_path = f"/home/ws/dataset/mp3d_color_dataset/{scene_name}/color_object_nav_dataset.json"
     with open(task_json_path, "r") as f:
         tasks = json.load(f)
 
@@ -199,7 +233,7 @@ def main():
         "use_max_confidence": False,
         "obstacle_map_area_threshold": 1.5,
         "min_obstacle_height": 0.61,
-        "max_obstacle_height": 1.5,
+        "max_obstacle_height": 0.88,
         "hole_area_thresh": 100000,
         "camera_height": camera_height,
         "min_depth": 0.5,
@@ -275,7 +309,7 @@ def main():
     except Exception as e:
         logging.error(f"Failed to connect to BLIP2ITMClient: {e}")
         raise
-
+    first_show = True
     # === 最外層迴圈: 遍歷所有任務 ===
     for task_idx, task in enumerate(tasks):
         logging.info(f"========== Starting Task {task_idx} ==========")
@@ -299,7 +333,12 @@ def main():
         for i, object_info in enumerate(task["objects_info"]):
             target_object = object_info["name"]
             target_color_object = object_info["color_name"]
-            object_id = object_info.get("category_id", MP3D_NAME_TO_ID.get(target_object, 5))
+            object_id = variant_to_id.get(target_object, None)
+            if object_id is None:
+                object_id = -1
+                logging.warning(
+                    f"Target object '{target_object}' not in MP3D_ID_TO_NAME variants, setting object_id to -1."
+                )
 
             logging.info(f"--- Navigating to Subgoal {i + 1}/{num_targets}: '{target_color_object}' ---")
 
@@ -370,7 +409,11 @@ def main():
                 else:
                     sim.step(ACTION_NAME_MAPPING[action_id])
                 if visualize:
-                    send_rgb(obs, policy._obstacle_map.visualize(), policy._value_map.visualize())
+                    if first_show:
+                        send_rgb_2(obs, policy._obstacle_map.visualize(), policy._value_map.visualize())
+                        first_show = False
+                    else:
+                        send_rgb(obs, policy._obstacle_map.visualize(), policy._value_map.visualize())
                 step += 1
 
             # --- 子目標結束，進行評估 ---
@@ -400,7 +443,7 @@ def main():
             "init_tf_hab": tf_habitat.tolist(),
         }
 
-        output_dir = os.path.join(result_path, scene_name, "vlfm_result")
+        output_dir = os.path.join(result_path, scene_name, "vlfm_result_temp")
         os.makedirs(output_dir, exist_ok=True)
         output_filename = os.path.join(output_dir, f"{task_idx:02d}.json")
 
@@ -415,4 +458,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    scence_list = [
+        "JmbYfDe2QKZ",
+    ]
+    for scene_id in scence_list:
+        main(scene_id)

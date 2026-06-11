@@ -40,6 +40,7 @@ class ObstacleMap(BaseMap):
         self._max_height = max_height
         self._area_thresh_in_pixels = area_thresh * (self.pixels_per_meter**2)
         self._hole_area_thresh = hole_area_thresh
+        self._point_cloud_history = []
         kernel_size = self.pixels_per_meter * agent_radius * 2
         # round kernel_size to nearest odd number
         kernel_size = int(kernel_size) + (int(kernel_size) % 2 == 0)
@@ -93,6 +94,12 @@ class ObstacleMap(BaseMap):
             mask = scaled_depth < max_depth
             point_cloud_camera_frame = get_point_cloud(scaled_depth, mask, fx, fy)
             point_cloud_episodic_frame = transform_points(tf_camera_to_episodic, point_cloud_camera_frame)
+            # self._point_cloud_history.extend(point_cloud_episodic_frame)
+            # import open3d as o3d  # Import here to avoid dependency if not using mapping
+            # pcd = o3d.geometry.PointCloud()
+            # pcd.points = o3d.utility.Vector3dVector(self._point_cloud_history)
+            # o3d.io.write_point_cloud(f"vlfm.ply", pcd)
+
             obstacle_cloud = filter_points_by_height(point_cloud_episodic_frame, self._min_height, self._max_height)
 
             # Populate topdown map with obstacle locations

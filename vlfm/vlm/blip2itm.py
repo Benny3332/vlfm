@@ -24,7 +24,7 @@ class BLIP2ITM:
         device: Optional[Any] = None,
     ) -> None:
         if device is None:
-            device = torch.device("cuda") if torch.cuda.is_available() else "cpu"
+            device = torch.device("cuda:1") if torch.cuda.is_available() else "cpu"
 
         self.model, self.vis_processors, self.text_processors = load_model_and_preprocess(
             name=name,
